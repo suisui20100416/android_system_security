@@ -26,7 +26,7 @@ include $(CLEAR_VARS)
 ifeq ($(USE_32_BIT_KEYSTORE), true)
 LOCAL_MULTILIB := 32
 endif
-LOCAL_CFLAGS := -Wall -Wextra -Werror -Wunused
+LOCAL_CFLAGS := -Wall -Wextra -Werror -Wunused -Wno-unused-function
 LOCAL_SRC_FILES := \
 	auth_token_table.cpp \
 	blob.cpp \

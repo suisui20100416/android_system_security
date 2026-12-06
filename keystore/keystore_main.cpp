@@ -17,6 +17,11 @@
 //#define LOG_NDEBUG 0
 #define LOG_TAG "keystore"
 
+#include <dlfcn.h>
+#include <string.h>
+
+#include <hardware/hardware.h>
+
 #include <keymaster/keymaster_configuration.h>
 #include <keymaster/soft_keymaster_device.h>
 #include <keymaster/soft_keymaster_logger.h>
@@ -155,13 +160,48 @@ err:
     return rc;
 }
 
+// CM_AGS_W09: 直接加载官方 vendor 的 keymaster default HAL。
+// 说明：
+// - 本机官方 vendor（EMUI 5.1）的 keymaster HAL 是
+//   /vendor/lib[64]/hw/keystore.default.so（softkeymaster_module，基于
+//   libsoftkeymaster），官方 /vendor/bin/keystore 即使用它；
+// - QCOM 的 keystore.msm8937.so（QSEE 硬件 HAL）虽在 vendor 分区存在，
+//   但官方固件没有对应 keymaster TA（/firmware/image 无 keymaster.*），
+//   实测该 HAL 在 QSEECom 初始化时崩溃；
+// - Android 7.1 的 hw_get_module_by_class(id, "default") 会拼成
+//   "keystore.default" 再查找 "keystore.default.<variant>.so"，找不到
+//   "keystore.default.so"，因此这里直接 dlopen 官方路径；
+// - 加载失败时回退到内置 SoftKeymasterDevice（功能与官方软 HAL 等价）。
+static int load_vendor_default_keymaster(const struct hw_module_t** module) {
+    static const char* paths[] = {
+        "/vendor/lib64/hw/keystore.default.so",
+        "/vendor/lib/hw/keystore.default.so",
+    };
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); i++) {
+        void* handle = dlopen(paths[i], RTLD_NOW);
+        if (handle == NULL) {
+            continue;
+        }
+        const struct hw_module_t* mod = static_cast<const struct hw_module_t*>(
+                dlsym(handle, HAL_MODULE_INFO_SYM_AS_STR));
+        if (mod != NULL && mod->id != NULL &&
+                strcmp(mod->id, KEYSTORE_HARDWARE_MODULE_ID) == 0) {
+            ALOGI("CM_AGS_W09: loaded vendor keymaster HAL %s", paths[i]);
+            *module = mod;
+            return 0;
+        }
+        dlclose(handle);
+    }
+    return -ENOENT;
+}
+
 static int keymaster_device_initialize(keymaster2_device_t** dev) {
     const hw_module_t* mod;
 
-    int rc = hw_get_module_by_class(KEYSTORE_HARDWARE_MODULE_ID, NULL, &mod);
+    int rc = load_vendor_default_keymaster(&mod);
     if (rc) {
-        ALOGI("Could not find any keystore module, using software-only implementation.");
-        // SoftKeymasterDevice will be deleted by keymaster_device_release()
+        ALOGI("CM_AGS_W09: vendor keystore.default HAL not available, "
+              "using built-in software keymaster");
         *dev = (new SoftKeymasterDevice)->keymaster2_device();
         return 0;
     }
